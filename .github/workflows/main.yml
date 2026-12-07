@@ -1,0 +1,155 @@
+name: Build signed APK and AAB
+
+# Upload the project (or just the ZIP + this file) to a PRIVATE GitHub repository, then open
+# Actions > "Build signed APK and AAB" > Run workflow. It also runs automatically on every push.
+# Nothing else is needed: the signing key is created automatically the first time and re-used afterwards.
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PROJ: .
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Find the project (unzips automatically if you uploaded the ZIP as it is)
+        run: |
+          if [ ! -f settings.gradle.kts ]; then
+            ZIP=$(ls -1 *.zip 2>/dev/null | head -1 || true)
+            if [ -z "$ZIP" ]; then
+              echo "::error::No project found. Upload the project files or the ZIP file to the repository root."
+              exit 1
+            fi
+            unzip -q -o "$ZIP" -d "$GITHUB_WORKSPACE/_project"
+            SETTINGS=$(find "$GITHUB_WORKSPACE/_project" -name settings.gradle.kts | head -1)
+            echo "PROJ=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install required SDK components
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Download Quran text for the offline reader (Tanzil, CC BY 3.0)
+        continue-on-error: true
+        working-directory: ${{ env.PROJ }}
+        run: python3 tools/fetch_quran.py
+
+      - name: Download CC0 Adhan recordings (Wikimedia Commons)
+        continue-on-error: true
+        working-directory: ${{ env.PROJ }}
+        run: python3 tools/fetch_adhan.py
+
+      - name: Run unit tests
+        working-directory: ${{ env.PROJ }}
+        run: gradle --no-daemon testDebugUnitTest
+
+      - name: Build debug APK (backup)
+        working-directory: ${{ env.PROJ }}
+        run: gradle --no-daemon assembleDebug
+
+      # ---- signing key: repository secrets > saved key from an earlier run > create a new one ----
+      - name: Restore saved signing key
+        uses: actions/cache@v4
+        with:
+          path: signing-store
+          key: prayerclock-signing-key-v1
+
+      - name: Prepare signing key
+        id: signing
+        env:
+          S_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          S_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          S_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          S_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          STORE="$GITHUB_WORKSPACE/signing-store"
+          mkdir -p "$STORE"
+          if [ -n "$S_KEYSTORE_BASE64" ] && [ -n "$S_KEYSTORE_PASSWORD" ] && [ -n "$S_KEY_ALIAS" ] && [ -n "$S_KEY_PASSWORD" ]; then
+            echo "$S_KEYSTORE_BASE64" | base64 --decode > "$STORE/release.jks"
+            printf 'KEYSTORE_PASSWORD=%s\nKEY_ALIAS=%s\nKEY_PASSWORD=%s\n' "$S_KEYSTORE_PASSWORD" "$S_KEY_ALIAS" "$S_KEY_PASSWORD" > "$STORE/keystore.env"
+            echo "source=secrets" >> "$GITHUB_OUTPUT"
+          elif [ -f "$STORE/release.jks" ] && [ -f "$STORE/keystore.env" ]; then
+            echo "source=saved" >> "$GITHUB_OUTPUT"
+          else
+            PASS=$(openssl rand -hex 16)
+            keytool -genkeypair -keystore "$STORE/release.jks" -alias prayerclock \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$PASS" -keypass "$PASS" \
+              -dname "CN=Prayer Clock, O=Prayer Clock, C=PK"
+            printf 'KEYSTORE_PASSWORD=%s\nKEY_ALIAS=prayerclock\nKEY_PASSWORD=%s\n' "$PASS" "$PASS" > "$STORE/keystore.env"
+            echo "source=new" >> "$GITHUB_OUTPUT"
+          fi
+          set -a; . "$STORE/keystore.env"; set +a
+          echo "::add-mask::$KEYSTORE_PASSWORD"
+          echo "::add-mask::$KEY_PASSWORD"
+          {
+            echo "KEYSTORE_PATH=$STORE/release.jks"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "KEY_ALIAS=$KEY_ALIAS"
+            echo "KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build signed release APK and AAB
+        working-directory: ${{ env.PROJ }}
+        run: gradle --no-daemon assembleRelease bundleRelease
+
+      - name: Upload signed APK (install this on your phone)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SIGNED-APK-install-on-phone
+          path: ${{ env.PROJ }}/app/build/outputs/apk/release/*.apk
+
+      - name: Upload signed AAB (upload this to Google Play)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SIGNED-AAB-for-Google-Play
+          path: ${{ env.PROJ }}/app/build/outputs/bundle/release/*.aab
+
+      - name: Upload the new signing key (first run only - keep it safe!)
+        if: steps.signing.outputs.source == 'new'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KEEP-SAFE-signing-key
+          path: signing-store
+          retention-days: 90
+
+      - name: Upload debug APK (backup)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-apk-backup
+          path: ${{ env.PROJ }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: ignore
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Finished"
+            echo "Scroll down to **Artifacts**: SIGNED-APK-install-on-phone (APK) and SIGNED-AAB-for-Google-Play (AAB)."
+            echo "Signing key source this run: ${{ steps.signing.outputs.source }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          
