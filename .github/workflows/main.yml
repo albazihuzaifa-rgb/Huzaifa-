@@ -22,15 +22,26 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Find the project (unzips automatically if you uploaded the ZIP as it is)
         run: |
           if [ ! -f settings.gradle.kts ]; then
-            ZIP=$(ls -1 *.zip 2>/dev/null | head -1 || true)
+            # several ZIPs in the repository? use the one uploaded LAST
+            ZIP=""; BEST=-1
+            for f in *.zip; do
+              [ -f "$f" ] || continue
+              T=$(git log -1 --format=%ct -- "$f" 2>/dev/null || true)
+              [ -z "$T" ] && T=0
+              if [ "$T" -ge "$BEST" ]; then BEST=$T; ZIP="$f"; fi
+            done
             if [ -z "$ZIP" ]; then
               echo "::error::No project found. Upload the project files or the ZIP file to the repository root."
               exit 1
             fi
+            echo "Using ZIP: $ZIP (last uploaded)"
+            echo "### Built from ZIP: $ZIP" >> "$GITHUB_STEP_SUMMARY"
             unzip -q -o "$ZIP" -d "$GITHUB_WORKSPACE/_project"
             SETTINGS=$(find "$GITHUB_WORKSPACE/_project" -name settings.gradle.kts | head -1)
             echo "PROJ=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
@@ -57,10 +68,12 @@ jobs:
         working-directory: ${{ env.PROJ }}
         run: python3 tools/fetch_quran.py
 
-      - name: Download CC0 Adhan recordings (Wikimedia Commons)
+      - name: Download free Adhan recordings incl. Masjid al-Haram (Wikimedia Commons)
         continue-on-error: true
         working-directory: ${{ env.PROJ }}
-        run: python3 tools/fetch_adhan.py
+        run: |
+          which ffmpeg || sudo apt-get install -y ffmpeg
+          python3 tools/fetch_adhan.py
 
       - name: Run unit tests
         working-directory: ${{ env.PROJ }}
@@ -114,7 +127,7 @@ jobs:
 
       - name: Build signed release APK and AAB
         working-directory: ${{ env.PROJ }}
-        run: gradle --no-daemon assembleRelease bundleRelease
+        run: gradle --no-daemon assembleRelease bundleRelease -PversionCode=${{ github.run_number }}
 
       - name: Upload signed APK (install this on your phone)
         uses: actions/upload-artifact@v4
@@ -152,4 +165,3 @@ jobs:
             echo "Scroll down to **Artifacts**: SIGNED-APK-install-on-phone (APK) and SIGNED-AAB-for-Google-Play (AAB)."
             echo "Signing key source this run: ${{ steps.signing.outputs.source }}"
           } >> "$GITHUB_STEP_SUMMARY"
-          
