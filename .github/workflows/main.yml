@@ -127,7 +127,11 @@ jobs:
 
       - name: Build signed release APK and AAB
         working-directory: ${{ env.PROJ }}
-        run: gradle --no-daemon assembleRelease bundleRelease -PversionCode=${{ github.run_number }}
+        run: >-
+          gradle --no-daemon assembleRelease bundleRelease
+          -PversionCode=${{ github.run_number }}
+          -PadmobAppId=${{ secrets.ADMOB_APP_ID }}
+          -PadmobBannerId=${{ secrets.ADMOB_BANNER_ID }}
 
       - name: Upload signed APK (install this on your phone)
         uses: actions/upload-artifact@v4
