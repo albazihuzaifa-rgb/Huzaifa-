@@ -75,6 +75,11 @@ jobs:
           which ffmpeg || sudo apt-get install -y ffmpeg
           python3 tools/fetch_adhan.py
 
+      - name: Download free fonts (Reem Kufi, Amiri Quran, Cormorant Garamond)
+        continue-on-error: true
+        working-directory: ${{ env.PROJ }}
+        run: python3 tools/fetch_fonts.py
+
       - name: Run unit tests
         working-directory: ${{ env.PROJ }}
         run: gradle --no-daemon testDebugUnitTest
