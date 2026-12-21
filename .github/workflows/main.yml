@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # needed to publish the APK/AAB as a GitHub Release
 
 env:
   PROJ: .
@@ -152,6 +152,18 @@ jobs:
           name: SIGNED-AAB-for-Google-Play
           path: ${{ env.PROJ }}/app/build/outputs/bundle/release/*.aab
 
+      - name: Publish APK and AAB as a Release (direct download, no ZIP)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release-files
+          cp "${PROJ}"/app/build/outputs/apk/release/*.apk release-files/PrayerClock.apk
+          cp "${PROJ}"/app/build/outputs/bundle/release/*.aab release-files/PrayerClock.aab
+          gh release create "build-${{ github.run_number }}" release-files/PrayerClock.apk release-files/PrayerClock.aab \
+            --title "Build ${{ github.run_number }}" \
+            --notes "PrayerClock.apk = install on phone. PrayerClock.aab = upload to Google Play." \
+            --target "${{ github.sha }}"
+
       - name: Upload the new signing key (first run only - keep it safe!)
         if: steps.signing.outputs.source == 'new'
         uses: actions/upload-artifact@v4
@@ -173,6 +185,7 @@ jobs:
         run: |
           {
             echo "### Finished"
-            echo "Scroll down to **Artifacts**: SIGNED-APK-install-on-phone (APK) and SIGNED-AAB-for-Google-Play (AAB)."
+            echo "Easiest download: open the repository **Releases** page (right side) - PrayerClock.apk and PrayerClock.aab download directly, no ZIP."
+            echo "The same files are also under **Artifacts** (as ZIPs): SIGNED-APK-install-on-phone and SIGNED-AAB-for-Google-Play."
             echo "Signing key source this run: ${{ steps.signing.outputs.source }}"
           } >> "$GITHUB_STEP_SUMMARY"
