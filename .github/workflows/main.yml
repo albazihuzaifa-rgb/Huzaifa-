@@ -80,11 +80,6 @@ jobs:
         working-directory: ${{ env.PROJ }}
         run: python3 tools/fetch_fonts.py
 
-      - name: Urdu language fix
-        working-directory: ${{ env.PROJ }}
-        run: |
-          printf '\nandroid {\n    bundle {\n        language {\n            enableSplit = false\n        }\n    }\n}\n' >> app/build.gradle.kts
-
       - name: Run unit tests
         working-directory: ${{ env.PROJ }}
         run: gradle --no-daemon testDebugUnitTest
